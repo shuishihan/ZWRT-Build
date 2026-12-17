@@ -53,59 +53,64 @@ ZWRT-Build/
 ```
 触发（定时 / 手动）
    │
-   ├─ 准备 /mnt 编译盘、安装编译依赖
+   ├─ 准备 /mnt 编译盘、安装编译依赖（check_only 跳过安装依赖）
    ├─ 检出本仓库到 cfg/          ← 拿 plugins.conf 等配置
-   ├─ 克隆 fxfall/ZWRT 到 /mnt   ← 拿源码，checkout 到 upstream_ref
+   ├─ 克隆 fxfall/ZWRT 到 /mnt   ← 拿源码，checkout 到 upstream_ref，记录 commit
    ├─ 拷入 cfg 里的配置清单
+   ├─ 恢复 dl + ccache 共享缓存（check_only 跳过）
    ├─ feeds update && install
+   ├─ 追加外部插件（同一仓库只 clone 一次）
    ├─ 应用插件清单 → make defconfig（每个包逐个校验，缺一个就报错退出）
    ├─ 写入版本号（含编译时间戳）
-   ├─ make -j$(nproc)（失败自动回落 make -j1 V=s 输出详细错误）
+   ├─ make download && make -j$(nproc)（启用 ccache，失败自动回落 make -j1 V=s）
+   ├─ 按运行编号轮换一个机型任务保存 dl + ccache 共享缓存
    ├─ 收集产物 → 上传 artifact → 创建 Release
-   └─ 清理：每个机型只保留最近 3 次
+   └─ 清理：每个机型只保留最近 3 次，共享缓存只保留最近 1 份
 ```
 
-关键点：**插件名写错不会白等一小时**。「应用插件清单」这一步会对每个包做 `grep` 校验，名字不存在或依赖不满足时立刻 `::error::` 并退出。但这一步排在装依赖和 `feeds update` 之后，所以整条流程最快也要 10 分钟左右才出结果——仍远好过等一小时编译完才失败。
+关键点：**插件名写错不会白等一小时**。「应用插件清单」这一步会对每个包做 `grep` 校验，名字不存在或依赖不满足时立刻 `::error::` 并退出。`check_only` 模式会跳过编译依赖安装和 `dl + ccache` 共享缓存恢复，只保留上游 clone、feeds 与外部插件准备，通常 2~5 分钟就能出结果——仍远好过等一小时编译完才失败。
 
 ---
 
 ## 支持的机型
 
-上游 `target/linux/zte/image/` 目前定义了 **15 个机型**，**全部 15 台都已接入工作流**（都是勾选项），默认勾选前四台（SG350H / F7005TV3 / F7005MV3 / G7615），一次构建全出这四台；其余按需点开。
+上游 `target/linux/zte/image/` 目前定义了 **17 个机型**，**全部 17 台都已接入工作流**（都是勾选项），默认勾选前四台（SG350H / F7005TV3 / F7005MV3 / G7615AV5），一次构建全出这四台；其余按需点开。
 
 | 默认 | input | Profile | 机型 | 产物 |
 |:---:|---|---|---|---|
 | ✅ | `dev_star_sg350h` | `star_sg350h` | STAR SG350H<br>*兼容 SG351 / SG350 v1.1* | sysupgrade + itb |
 | ✅ | `dev_zte_f7005tv3` | `zte_f7005tv3` | ZTE ZXHN F7005TV3<br>*中国电信 10G-EPON 无 Wi-Fi，2026-12-09 新增* | sysupgrade + itb |
 | ✅ | `dev_zte_f7005mv3` | `zte_f7005mv3` | ZTE ZXHN F7005MV3 | sysupgrade + itb |
-| ✅ | `dev_zte_g7615` | `zte_g7615` | ZTE ZXHN G7615<br>*有线可用，Wi-Fi 暂关* | sysupgrade + itb |
-| | `dev_zte_g7615av5` | `zte_g7615av5` | ZTE ZXHN G7615AV5<br>*测试，未实机验证* | sysupgrade + itb |
+| | `dev_zte_g7615` | `zte_g7615` | ZTE ZXHN G7615<br>*上游已恢复 PCIe/Wi-Fi 与 sysupgrade，测试/未实机验证* | sysupgrade + itb |
+| ✅ | `dev_zte_g7615av5` | `zte_g7615av5` | ZTE ZXHN G7615AV5<br>*已实机测试验收（LAN/5GHz/2.5G/Combo PON）* | sysupgrade + itb |
 | | `dev_cmdc_hx5-9salite` | `cmdc_hx5-9salite` | CMDC HX5-9saLite<br>*OEM F627 V6.0* | sysupgrade + itb |
 | | `dev_skyworth_sk-d840n` | `skyworth_sk-d840n` | Skyworth SK-D840N<br>*中国移动无 Wi-Fi ONU* | sysupgrade + itb |
 | | `dev_skyworth_sk-d849n-cu` | `skyworth_sk-d849n-cu` | Skyworth SK-D849N CU<br>*测试，未实机验证* | sysupgrade + itb |
 | | `dev_zte_f7015uv3b` | `zte_f7015uv3b` | ZTE ZXHN F7015UV3b<br>*测试，未实机验证* | sysupgrade + itb |
 | | `dev_zte_f7015tv3` | `zte_f7015tv3` | ZTE ZXHN F7015TV3<br>*2026-12-05 新增* | sysupgrade + itb |
-| | `dev_zte_f7615uv3b` | `zte_f7615uv3b` | ZTE ZXHN F7615UV3b<br>*测试，未实机验证* | sysupgrade + itb |
+| | `dev_zte_f7615uv3b` | `zte_f7615uv3b` | ZTE ZXHN F7615UV3b<br>*2026-12-05 新增，测试 / 实机验证中* | sysupgrade + itb |
+| | `dev_zte_f7615mv3` | `zte_f7615mv3` | ZTE ZXHN F7615MV3<br>*Stage-1，仅内存引导，未实机验证* | **仅 itb** |
+| | `dev_zte_f7615mv30` | `zte_f7615mv30` | ZTE ZXHN F7615MV30<br>*已实机验证刷机/Wi-Fi/USB，O5 待带纤实测* | sysupgrade + itb |
 | | `dev_zte_g7615v2` | `zte_g7615v2` | ZTE ZXHN G7615V2<br>*测试，未实机验证* | sysupgrade + itb |
-| | `dev_zte_g7715v5` | `zte_g7715v5` | ZTE ZXHN G7715V5<br>*2026-12-05 新增，Wi-Fi 7 · QCN9224* | **仅 itb，纯内存引导** |
+| | `dev_zte_g7715v5` | `zte_g7715v5` | ZTE ZXHN G7715V5<br>*持久化 NAND/PON/USB 已实机验证，Wi-Fi 7 QCN9224 待修复* | sysupgrade + itb |
 | | `dev_zte_zxslc-sr1010` | `zte_zxslc-sr1010` | ZTE ZXSLC SR1010 | sysupgrade + itb |
 | | `dev_zte_zxslc-sr1010-max` | `zte_zxslc-sr1010-max` | ZTE ZXSLC SR1010 Max | sysupgrade + itb |
 
-定时构建编 `star_sg350h` + `zte_f7005tv3` + `zte_f7005mv3` + `zte_g7615`，四台并行、一次出齐；面板前四台就是这四台。
+定时构建编 `star_sg350h` + `zte_f7005tv3` + `zte_f7005mv3` + `zte_g7615av5`，四台并行、一次出齐；面板前四台就是这四台。
 
-> **G7615 已恢复 `sysupgrade.bin`，但当前是无 Wi-Fi 形态**：上游 2026-12-09 的 PR #139 不再清空该机型的 `IMAGES`，现在和 G7615V2 / G7615AV5 一样出 `sysupgrade.bin` + `initramfs.itb`，flash 到 flash 升级可用。同一个补丁把设备树里的 PCIe 控制器（`pcie0/1/2`、`msi0/1/2`、`woe`）全部设为 `disabled`，因为 ZX279132 冷启动时 PCIe 探测约有 **60% 概率挂死 AXI 总线**——所以这一版**有线口正常、Wi-Fi 起不来**，等上游后续 PCIe 冷启动补丁（`pcie-zx279133.c` 的 `PERST#`/DBI 时序）。
+> **G7615 V1 已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`**：上游 `next` 在 2026-12-14/15 合入 `a89eb08`、`356d446`、`ce48c36` 等提交，重新启用设备树中的 `pcie0/pcie1/msi0/msi1/woe`（仅 `pcie2/msi2` 仍为 `disabled`），修复 ZX279132 冷启动 PCIe AXI 挂死、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（`kmod-mt7915e`、`kmod-mt7916-firmware`、`wpad-openssl`、`zte-wlan-caldata`）与 `zte-meshd`/`luci-app-zte-mesh`。上游目前仍把 G7615 V1 标为测试/未实机验证机型，刷机前请确认能自行救砖。
 >
-> **带 Wi-Fi 的 PON 机型**（G7615AV5、SK-D849N CU、F7615UV3b、G7615V2、G7715V5）上游统一标注“测试 / 未实机验证”，刷机前请确认能自行救砖。
+> **带 Wi-Fi 的 PON 机型状态**：G7615AV5 已完成实机测试验收；F7615MV30 已实机验证刷机/Wi-Fi/USB，O5 待带纤实测；G7715V5 已实机验证持久化 NAND/PON/USB，Wi-Fi 7 QCN9224 仍待修复；其余带 Wi-Fi 机型（G7615、SK-D849N CU、F7615UV3b、F7615MV3、G7615V2）上游仍标测试/实机验证中。
 >
-> **G7715V5 暂不能直接刷**：上游把 `IMAGES` 和 `ARTIFACTS` 都置空，只因 SPI-NAND 分区在设备侧 SecBoot 校验通过前保持只读，目前只出内存引导的 `initramfs.itb`。
+> **G7715V5 持久化 NAND 提示**：现已产出 `sysupgrade.bin` + `initramfs.itb`，但采用 16 MiB kernel + 217 MiB 全 UBI 布局，会覆盖原厂 `kernel2/rootfs2` 等分区，已无原厂双系统后路，刷前务必备份原厂固件。
 
 ### 接入一个新机型
 
 上游加了新机型时，在 `build-firmware.yml` 里改三处，缺一处就会“勾了不生效”：
 
 1. `workflow_dispatch.inputs` 下加一个布尔项，例如 `dev_zte_xxx`
-2. `prepare` 步骤的 `env:` 里加 `D16: ${{ inputs.dev_zte_xxx }}`（当前 D1~D15 已被占用）
-3. `prepare` 的 `run:` 里加 `[ "$D16" = "true" ] && list="$list zte_xxx"`
+2. `prepare` 步骤的 `env:` 里加 `D18: ${{ inputs.dev_zte_xxx }}`（当前 D1~D17 已被占用）
+3. `prepare` 的 `run:` 里加 `[ "$D18" = "true" ] && list="$list zte_xxx"`
 
 `list` 里写的是 **Target Profile 名**，必须与 `target/linux/zte/image/**/*.mk` 中 `define Device/<名字>` 完全一致。写错不会静默出错，「写入基础配置」那步会用 `grep` 校验并在 2 分钟内报 `机型未生效`。
 
@@ -129,10 +134,10 @@ Actions → 左侧 `Build Firmware` → `Run workflow`，按需勾选：
 |---|:---:|---|
 | `dev_*` | 前四台 | 要编哪些机型，可多选，并行上限 4 |
 | `release` | ✅ | 编完创建 Release；定时触发总是创建 |
-| `check_only` | ⬜ | 只验证配置不编译，约 10 分钟，用来验证包名 |
-| `upstream_ref` | `next` | 上游的 ref，可填分支 / 标签 / commit |
+| `check_only` | ⬜ | 只验证配置不编译，约 2~5 分钟，用来验证包名 |
+| `upstream_ref` | 留空 | 上游的 ref，可填分支 / 标签 / commit；留空时用 `vars.UPSTREAM_REF` 或 `next` |
 
-只想验证配置时记得把 `release` 关掉，否则 `check_only` 会先把 `release` 挡掉——两者同时为真时 `check_only` 优先，不会误发。
+只想验证配置时勾 `check_only` 即可，编译、上传 artifact 和 Release 都会自动跳过（不需要再手动关 `release`）。
 
 一个机型都不勾会直接 `::error::` 退出，不会偷偷回落到默认四台（回落只对定时触发生效）。
 
@@ -167,14 +172,14 @@ Actions → 左侧 `Build Firmware` → `Run workflow`，按需勾选：
 
 ## 固定上游版本
 
-不填 `upstream_ref` 就是跟随 `next`，上游推什么就编什么。想复现某次成功的构建，或者上游推了半成品想回退：
+不填 `upstream_ref` 时，定时触发会优先读取仓库变量 `UPSTREAM_REF`（Settings → Secrets and variables → Actions → Variables），变量未设置则跟随 `next`，上游推什么就编什么。手动触发可在 `upstream_ref` 输入框直接覆盖。想复现某次成功的构建，或者上游推了半成品想回退：
 
 ```yaml
 upstream_ref: '9c7a7060'          # 某个 commit（示例）
-upstream_ref: 'next'              # 默认，跟随最新
+upstream_ref: 'next'              # 跟随最新
 ```
 
-这比 fork + Sync 更直接：不需要合并，不需要解决冲突，只改一个输入。
+这比 fork + Sync 更直接：不需要合并，不需要解决冲突，只改一个输入或仓库变量。每次 Release 的发布说明都会记录本次实际构建的上游短 commit 与 ref。
 
 ---
 
@@ -196,14 +201,15 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 | `*-squashfs-sysupgrade.bin` | 系统内升级（LuCI「备份/刷写固件」或 `sysupgrade`） |
 | `*-initramfs.itb` | U-Boot / 原厂工具首次刷入、救砖 |
 
-**例外：ZTE G7715V5 只出 `initramfs.itb`**，上游把该机型的 `IMAGES` 与 `ARTIFACTS` 都置空，只能内存引导。其余机型（含 G7615）均为两种齐全。
+**例外：ZTE F7615MV3 目前为 Stage-1，只出 `initramfs.itb`**（内存引导，不生成 `sysupgrade.bin`）。其余机型（含 G7615、G7715V5）均为两种齐全。
 
 `initramfs-factory.bin` 已由上游移除（kernel1 槽只有 31.5 MiB，装不下带大插件的 initramfs）。需要救砖场景请自备一份历史 factory 镜像长期保存。
 
 **保留策略**
 
 - Actions artifact：30 天
-- Release：每个机型自动保留最近 3 次，更早的连同 dl 缓存一起清理
+- Release：每个机型自动保留最近 3 次
+- Actions 缓存：所有机型共享一份 `dl + ccache` 缓存，只保留最近 1 份；旧版按机型拆分的 `dl-*` / `ccache-*` 缓存会被自动清理
 
 ---
 
@@ -216,23 +222,22 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 默认管理地址 `192.168.1.1`，用户 `root`，密码按上游默认（空）。刷机有风险，务必保留原厂固件备份。
 
-**G7615 补充**：这一版刷完只有有线口和 PON 可用，Wi-Fi 是关掉的（原因见上面机型说明）。想用 Wi-Fi 就别刷这一版，或者刷完保留一份 `sysupgrade -b` 的配置备份方便回退。
+**G7615 V1 补充**：上游已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`，但 G7615 V1 目前仍属上游测试/未实机验证机型。刷前做好救砖准备，刷入后首次登录立即修改密码并保留一份 `sysupgrade -b` 的配置备份。
 
 ---
 
 ## 目前编入的内容
 
-插件清单以 `plugins.conf` 为准，这里只列大类：
+插件清单以 `plugins.conf` 为准，当前实际启用的内容包括：
 
 - **ZTE 光猫（机型默认）**：`luci-app-zte-pon`、`luci-app-zte-sqm`、`npu-qos`、`sqm-npu-policy`（NPU 硬件整形，Smart SQM v4，含 USB WAN 自动选择与热插拔）、`zte-pon-tools`、`zte-core`
-- **IPTV**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（来自 `plugins.conf`，非机型默认）
-- **内网穿透**：EasyTier、ZeroTier、Lucky
-- **网关**：Lumen（纯 C 轻量网关，Lucky 的替代实现）
-- **工具**：ttyd（Web 终端）
-- **主题**：Maofan（猫点饭，默认）、Argon、Vantage（含实时仪表盘）
-- **中文界面**：`CONFIG_LUCI_LANG_zh_Hans=y`，已启用包的中文翻译自动跟进来
+- **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zte-mesh`（EasyMesh 管理，配合上游 `zte-meshd`）
+- **代理 / 网关**：`luci-app-prism`（轻量透明代理与 NPU TUN 控制器）、`luci-app-lumen`（纯 C 轻量网关）、EasyTier（`easytier` + `luci-app-easytier`，来自额外 feed）
+- **工具**：`luci-app-ttyd`（Web 终端）
+- **主题**：Maofan（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`，默认主题）、Vantage（`luci-theme-vantage` + `luci-app-vantage`）
+- **中文界面**：`CONFIG_LUCI_LANG_zh_Hans=y`，已启用包的中文翻译自动编入；`files/etc/config/luci` 中 `lang` 为 `auto`，按浏览器语言自动选择
 
-完整清单在每次 Release 的 `packages-<机型>.txt` 附件里，可逐项核对。
+完整清单在每次 Release 的 `packages-<机型>.txt` 附件里，可逐项核对。`plugins.conf` 中仍保留 ZeroTier、Lucky、Argon、FlowProxy、LXC、Docker、fwupdate、dae 等注释项，需要时取消注释并在 `packages.extra.conf` / `feeds.extra.conf` 补齐来源即可。
 
 ---
 
@@ -256,7 +261,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 **上游改了 feed，缓存里是旧包**
 
-`dl` 缓存 key 不含上游 commit，手动到 Actions → Caches 清一次对应机型的缓存即可。
+`dl + ccache` 现在是所有机型共享的一份缓存；遇到旧包时到 Actions → Caches 删除最新的 `zwrt-shared-*` 缓存即可，下一次构建会自动重建。
 
 **想用旧 fork 的产物**
 
