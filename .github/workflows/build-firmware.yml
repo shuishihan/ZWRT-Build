@@ -11,9 +11,9 @@ on:
   #   每周一 21:07      '7 21 * * 1'
   # 定时跑时用的是下面「默认被选中」的四台机型
   schedule:
-  #  - cron: '7 21 * * *'
-  #    timezone: "Asia/Shanghai"
-    - cron: '7 4 * * *'
+    - cron: '7 21 * * *'
+      timezone: "Asia/Shanghai"
+    - cron: '7 9 * * *'
       timezone: "Asia/Shanghai"
   workflow_dispatch:
     inputs:
@@ -21,24 +21,24 @@ on:
       dev_star_sg350h:
         description: 'SG350H'
         type: boolean
-        default: false
+        default: true
       dev_zte_f7005tv3:
         description: 'F7005TV3'
         type: boolean
-        default: false
+        default: true
       dev_zte_f7005mv3:
         description: 'F7005MV3'
         type: boolean
-        default: false
-      dev_zte_g7615:
-        description: 'G7615'
-        type: boolean
-        default: false
-      # ---------- 其他光猫 ----------
+        default: true
       dev_zte_g7615av5:
         description: 'G7615AV5'
         type: boolean
         default: true
+      # ---------- 其他光猫 ----------
+      dev_zte_g7615:
+        description: 'G7615'
+        type: boolean
+        default: false
       dev_cmdc_hx5-9salite:
         description: 'HX5-9saLite'
         type: boolean
@@ -63,6 +63,14 @@ on:
         description: 'F7615UV3b'
         type: boolean
         default: false
+      dev_zte_f7615mv3:
+        description: 'F7615MV3（仅 itb）'
+        type: boolean
+        default: false
+      dev_zte_f7615mv30:
+        description: 'F7615MV30'
+        type: boolean
+        default: false
       dev_zte_g7615v2:
         description: 'G7615V2'
         type: boolean
@@ -70,7 +78,7 @@ on:
       dev_zte_g7715v5:
         description: 'G7715V5'
         type: boolean
-        default: true
+        default: false
       # ---------- 路由器 ----------
       dev_zte_zxslc-sr1010:
         description: 'SR1010'
@@ -92,10 +100,10 @@ on:
         type: boolean
         default: false
       upstream_ref:
-        description: '上游 ref（默认 next）'
+        description: '上游 ref（留空用 vars.UPSTREAM_REF 或 next）'
         required: false
         type: string
-        default: 'next'
+        default: ''
 
 permissions:
   contents: write
@@ -112,11 +120,13 @@ jobs:
     outputs:
       devices: ${{ steps.pick.outputs.devices }}
       count: ${{ steps.pick.outputs.count }}
+      cache_saver: ${{ steps.pick.outputs.cache_saver }}
     steps:
       - id: pick
         name: 汇总
         env:
           EVENT: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
           D1: ${{ inputs.dev_star_sg350h }}
           D2: ${{ inputs.dev_zte_f7005tv3 }}
           D3: ${{ inputs.dev_zte_f7005mv3 }}
@@ -132,6 +142,8 @@ jobs:
           D13: ${{ inputs.dev_zte_g7715v5 }}
           D14: ${{ inputs.dev_zte_zxslc-sr1010 }}
           D15: ${{ inputs.dev_zte_zxslc-sr1010-max }}
+          D16: ${{ inputs.dev_zte_f7615mv3 }}
+          D17: ${{ inputs.dev_zte_f7615mv30 }}
         run: |
           set -euo pipefail
           list=""
@@ -150,6 +162,8 @@ jobs:
           [ "$D13" = "true" ] && list="$list zte_g7715v5"
           [ "$D14" = "true" ] && list="$list zte_zxslc-sr1010"
           [ "$D15" = "true" ] && list="$list zte_zxslc-sr1010-max"
+          [ "$D16" = "true" ] && list="$list zte_f7615mv3"
+          [ "$D17" = "true" ] && list="$list zte_f7615mv30"
 
           # 回落只对定时触发生效：手动触发全不勾是「没想好」，不是「要默认四台」
           if [ -z "${list// /}" ]; then
@@ -164,9 +178,14 @@ jobs:
 
           json=$(python3 -c 'import sys,json; print(json.dumps(sys.argv[1:]))' $list)
           cnt=$(echo "$list" | wc -w)
+          # 按运行编号在本次机型中轮换共享缓存保存者，逐次把各机型的 dl/ccache 差异合并进同一份缓存
+          run_no="${RUN_NUMBER:-1}"
+          saver_idx=$(( (run_no - 1) % cnt + 1 ))
+          cache_saver=$(echo "$list" | awk -v i="$saver_idx" '{print $i}')
           echo "选中机型：$list"
           echo "devices=$json" >> "$GITHUB_OUTPUT"
           echo "count=$cnt" >> "$GITHUB_OUTPUT"
+          echo "cache_saver=$cache_saver" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.device }}
@@ -188,7 +207,11 @@ jobs:
       BUILD_DIR: /mnt/wrt
       TZ: Asia/Shanghai
       UPSTREAM_REPO: fxfall/ZWRT
-      UPSTREAM_REF: ${{ inputs.upstream_ref || 'next' }}
+      UPSTREAM_REF: ${{ inputs.upstream_ref || vars.UPSTREAM_REF || 'next' }}
+      # ccache 加速：按内容校验编译器，避免每次 runner 重建工具链导致 mtime 变化使缓存失效
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      CCACHE_MAXSIZE: 3G
     steps:
       - name: 准备 /mnt 编译盘
         run: |
@@ -206,13 +229,14 @@ jobs:
           df -h /
 
       - name: 安装编译依赖
+        if: ${{ !inputs.check_only }}
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -e
           sudo apt-get -yqq update
           sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
-          sudo apt-get -yqq install dos2unix file zstd
+          sudo apt-get -yqq install ccache dos2unix file zstd
           sudo timedatectl set-timezone Asia/Shanghai
 
       - name: 检出构建配置仓库
@@ -222,6 +246,7 @@ jobs:
           fetch-depth: 1
 
       - name: 拉取上游源码到 /mnt
+        id: upstream
         run: |
           set -euo pipefail
           rm -rf "$BUILD_DIR/repo"
@@ -236,6 +261,9 @@ jobs:
             git fetch origin "$UPSTREAM_REF"
             git checkout --detach FETCH_HEAD
           fi
+          SHORT_SHA=$(git rev-parse --short=12 HEAD)
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          mkdir -p "$BUILD_DIR/repo/dl" "$BUILD_DIR/repo/.ccache"
           echo "commit: $(git log -1 --pretty='%h %s')"
 
       - name: 拷入构建配置文件
@@ -268,15 +296,18 @@ jobs:
             echo "[i] 无额外 feed"
           fi
 
-      - name: 恢复 dl 下载缓存
-        uses: actions/cache@v4
+      - name: 恢复 dl + ccache 共享缓存
+        if: ${{ !inputs.check_only }}
+        uses: actions/cache/restore@v4
         with:
-          path: /mnt/wrt/repo/dl
-          # key 带 run_id 意味着永远不重复命中，每个 run 都会另存一份新的；
-          # cleanup 里每个机型只留最近 1 份，避免顶到 10G 的仓库缓存上限。
-          key: dl-${{ matrix.device }}-${{ github.run_id }}
+          path: |
+            /mnt/wrt/repo/dl
+            /mnt/wrt/repo/.ccache
+          # 所有并行机型共用一份缓存：key 带 run_id + run_attempt，每次运行写入新版本，
+          # 仅首个机型在构建成功后保存，cleanup 只保留最近 1 份，避免顶到 10G 仓库缓存上限。
+          key: zwrt-shared-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            dl-${{ matrix.device }}-
+            zwrt-shared-
 
       # 必须排在写 .config 之前：luci 等包只有 feeds 装好后才会进入包索引
       - name: 更新 feeds
@@ -304,12 +335,18 @@ jobs:
           echo "[OK] feeds 均已安装"
 
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
+      # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           [ -f packages.extra.conf ] || { echo "[i] 无 packages.extra.conf，跳过"; exit 0; }
           echo "[i] 读取 packages.extra.conf"
+
+          clone_root="$BUILD_DIR/extpkg/repos"
+          rm -rf "$clone_root"; mkdir -p "$clone_root"
+          declare -A cloned=()
+          repo_idx=0
 
           while IFS= read -r raw || [ -n "$raw" ]; do
             line="${raw%%#*}"
@@ -327,24 +364,31 @@ jobs:
               *@*) ref="${url##*@}"; url="${url%@*}" ;;
             esac
 
-            work="$BUILD_DIR/extpkg/$name"
-            rm -rf "$work"; mkdir -p "$work"
-            echo "[i] $name <- $url ${ref:+($ref)}"
-            if [ -n "$ref" ]; then
-              git clone --depth 1 --branch "$ref" "$url" "$work/repo"
+            key="${url}@${ref}"
+            if [ -z "${cloned[$key]:-}" ]; then
+              dest="$clone_root/repo-$((repo_idx += 1))"
+              echo "[i] clone $url ${ref:+($ref)}"
+              if [ -n "$ref" ]; then
+                git clone --depth 1 --branch "$ref" "$url" "$dest"
+              else
+                git clone --depth 1 "$url" "$dest"
+              fi
+              cloned[$key]="$dest"
             else
-              git clone --depth 1 "$url" "$work/repo"
+              dest="${cloned[$key]}"
+              echo "[i] 复用已克隆仓库: $url ${ref:+($ref)}"
             fi
 
-            src="$work/repo"
-            [ -n "$sub" ] && src="$work/repo/$sub"
+            src="$dest"
+            [ -n "$sub" ] && src="$dest/$sub"
             if [ ! -f "$src/Makefile" ]; then
               echo "::error::$name 指定的目录下没有 Makefile"
               echo "仓库里可用的 Makefile 位置："
-              find "$work/repo" -maxdepth 3 -name Makefile -printf '  %P\n' | head -20 || true
+              find "$dest" -maxdepth 3 -name Makefile -printf '  %P\n' | head -20 || true
               exit 1
             fi
 
+            echo "[i] $name <- $url ${ref:+($ref)}"
             rm -rf "package/$name"
             cp -a "$src" "package/$name"
             rm -rf "package/$name/.git"
@@ -354,17 +398,20 @@ jobs:
               echo "::warning::目录名 $name 与 PKG_NAME=$pkg 不一致，plugins.conf 里要写 $pkg"
             fi
           done < packages.extra.conf
-          echo "[OK] 外部插件已放入 package/"
+          echo "[OK] 外部插件已放入 package/（已按仓库复用 clone）"
 
       - name: 写入基础配置并锁定机型
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
+          # CONFIG_CCACHE 依赖 CONFIG_DEVEL，两行必须同时写入，否则 make defconfig 会静默清掉 CCACHE
           cat > .config <<EOF
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
           CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y
           CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
           EOF
           make defconfig
           grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
@@ -486,15 +533,32 @@ jobs:
       - name: 下载源码包
         if: ${{ !inputs.check_only }}
         run: |
+          set -euo pipefail
           cd "$BUILD_DIR/repo"
           make download -j"$(nproc)" || make download -j1 V=s
+          # 清理下载失败留下的极小错误页/空文件，避免被 dl 缓存复用
+          find dl -size -1024c -exec rm -f {} \;
 
       - name: 编译固件
         if: ${{ !inputs.check_only }}
         run: |
+          set -euo pipefail
           cd "$BUILD_DIR/repo"
+          export CCACHE_DIR="$PWD/.ccache"
+          mkdir -p "$CCACHE_DIR"
+          ccache -z || true
+          trap 'echo "===== ccache 命中率统计 ====="; ccache -s || true' EXIT
           # PKG_GITBRANCH 置空：version.uc 的 branch 为空，状态栏前端自动过滤，不再追加 LuCI 分支后缀
           make -j"$(nproc)" PKG_GITBRANCH="" || make -j1 V=s PKG_GITBRANCH=""
+
+      - name: 保存 dl + ccache 共享缓存
+        if: ${{ success() && !inputs.check_only && matrix.device == needs.prepare.outputs.cache_saver }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /mnt/wrt/repo/dl
+            /mnt/wrt/repo/.ccache
+          key: zwrt-shared-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: 输出编译信息
         if: always()
@@ -538,13 +602,15 @@ jobs:
             [ -f "$f" ] && cp -v "$f" upload/
           done
           cp .config "upload/config-${DEVICE}.txt"
-          ( cd upload && sha256sum * > sha256sums.txt )
           ls -lh upload
           echo "date=${STAMP}" >> "$GITHUB_OUTPUT"
           echo "time_human=$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M')" >> "$GITHUB_OUTPUT"
 
       - name: 生成发布说明
         if: ${{ !inputs.check_only }}
+        env:
+          UPSTREAM_SHORT_SHA: ${{ steps.upstream.outputs.short_sha }}
+          CONFIG_REPO_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
@@ -592,7 +658,8 @@ jobs:
             echo "| 登录密码 | ${PW_DESC} |"
             echo "| 固件版本 | \`${VERSION}\` |"
             echo "| 编译时间 | \`${{ steps.collect.outputs.time_human }}\` |"
-            echo "| 源码 | \`${UPSTREAM_REPO}\` |"
+            echo "| 源码 | \`${UPSTREAM_REPO}@${UPSTREAM_SHORT_SHA}\`（ref \`${UPSTREAM_REF}\`） |"
+            echo "| 配置仓库 | \`${{ github.repository }}@${CONFIG_REPO_SHA:0:7}\` |"
             echo "| 触发方式 | ${{ github.event_name == 'schedule' && '定时自动编译' || '手动触发' }}（run #${GITHUB_RUN_NUMBER}） |"
             echo
             echo "### 编入的插件"
@@ -612,16 +679,26 @@ jobs:
                 *)                       echo "- \`$(basename "$f")\`" ;;
               esac
             done
-            # G7615 V1 当前是「有线优先」形态：上游恢复了 sysupgrade.bin，但同一补丁把 PCIe/Wi-Fi 全关了
+            # G7615 V1 上游已恢复 PCIe/Wi-Fi 与 sysupgrade，但上游仍标注测试/未实机验证
             if [ "${DEVICE}" = "zte_g7615" ]; then
               echo
-              echo "> **G7615 V1 注意**：上游 2026-12-09 起恢复了 \`sysupgrade.bin\`，但同一补丁把设备树里的 PCIe 控制器（pcie0/1/2、msi0/1/2、woe）全部设为 disabled——冷启动 PCIe 探测约有 60% 概率挂死 AXI 总线。所以本固件**有线口正常、Wi-Fi 起不来**，等上游后续 PCIe 冷启动补丁。"
+              echo "> **G7615 V1 注意**：上游 \`next\` 已恢复 G7615 V1 的 PCIe/Wi-Fi 与 \`sysupgrade.bin\` 产出，修复了冷启动 PCIe AXI hang、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（mt76）与 zte-meshd。上游目前仍将其标注为测试/未实机验证机型，刷机前请确认能自行救砖并保留原厂固件备份。"
+            fi
+            if [ "${DEVICE}" = "zte_g7715v5" ]; then
+              echo
+              echo "> **G7715V5 注意**：本固件改用持久化 NAND UBI 布局（16 MiB kernel + 217 MiB UBI），会覆盖原厂 kernel2/rootfs2 等分区，已无原厂双系统后路，刷前务必备份原厂固件。Wi-Fi 7（QCN9224）驱动仍待上游修复。"
+            fi
+            if [ "${DEVICE}" = "zte_f7615mv3" ]; then
+              echo
+              echo "> **F7615MV3 注意**：当前为 Stage-1，仅产出内存引导的 \`initramfs.itb\`，不生成 \`sysupgrade.bin\`，暂不适合直接刷入 NAND。"
             fi
             echo
             echo "刷机有风险，务必确认机型匹配，并保留原厂固件备份；刷入后首次登录建议立刻修改密码。"
           } > upload/release-notes.md
 
-          ( cd upload && sha256sum * > sha256sums.txt )
+          # 排除 sha256sums.txt 自身并排序，先写 /tmp 再移动，避免自引用哈希
+          ( cd upload && find . -maxdepth 1 -type f ! -name 'sha256sums.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum > /tmp/sha256sums.txt )
+          mv /tmp/sha256sums.txt upload/sha256sums.txt
           echo "--- 发布说明预览 ---"
           cat upload/release-notes.md
 
@@ -659,7 +736,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       KEEP_ART: '3'
       KEEP_REL: '3'
-      # dl 只是加速用，留最近 1 份即可；每份 1~2G，留多了会顶到 10G 仓库缓存上限
+      # 共享 dl + ccache 缓存只留最近 1 份（单份约 3~5G，远低于 10G 仓库缓存上限）
       KEEP_CACHE: '1'
       DEVICES: ${{ needs.prepare.outputs.devices }}
     steps:
@@ -706,15 +783,23 @@ jobs:
               gh release delete "$tag" --yes --cleanup-tag >/dev/null 2>&1 || true
             done
 
-            # 3) dl 缓存：key 形如 dl-<device>-<run_id>
-            jq -r --arg re "^dl-${dev}-[0-9]+$" --argjson k "$KEEP_CACHE" \
-              'sort_by(.createdAt) | reverse | map(select(.key | test($re))) | .[$k:] | .[].id' "$CAC" |
-            while read -r cid; do
-              [ -n "$cid" ] || continue
-              echo "  删 cache id=$cid"
-              gh cache delete "$cid" >/dev/null 2>&1 || true
-            done
+          done
+
+          # 3) 共享 dl + ccache 缓存：key 形如 zwrt-shared-<run_id>-<run_attempt>，只留最近 KEEP_CACHE 份
+          jq -r --arg re '^zwrt-shared-[0-9]+-[0-9]+$' --argjson k "$KEEP_CACHE" \
+            'sort_by(.createdAt) | reverse | map(select(.key | test($re))) | .[$k:] | .[].id' "$CAC" |
+          while read -r cid; do
+            [ -n "$cid" ] || continue
+            echo "  删共享 cache id=$cid"
+            gh cache delete "$cid" >/dev/null 2>&1 || true
+          done
+
+          # 4) 清理旧版按机型拆分的 dl-<device>-<run_id> / ccache-<device>-<run_id> 缓存（新流程已不再生成）
+          jq -r 'sort_by(.createdAt) | reverse | map(select(.key | test("^(dl|ccache)-[a-z0-9_-]+-[0-9]+$"))) | .[].id' "$CAC" |
+          while read -r cid; do
+            [ -n "$cid" ] || continue
+            echo "  删旧版 cache id=$cid"
+            gh cache delete "$cid" >/dev/null 2>&1 || true
           done
 
           echo "[OK] 清理完成"
-
