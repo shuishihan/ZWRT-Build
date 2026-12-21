@@ -373,17 +373,18 @@ jobs:
           echo "[i] 最终版本定义:"
           grep -E '^GO_VERSION_(MAJOR_MINOR|PATCH):=|^PKG_HASH:=' "$GOMK" | head -4
 
-      # 修复 tailscale：feed 锁死的 1.104.1 依赖 golang1.27 且缺少 ts_omit_flashappliance 编译标签，
+      # 修复 tailscale：feed 锁死的 1.104.1 缺少 ts_omit_flashappliance 编译标签，
       # 会去拉 web-client-prebuilt / coder-websocket-internal-bpool 等不存在的 Go 依赖导致编译失败。
-      # 官方从 1.104.6 起改用默认 Go 并加上 ts_omit_flashappliance 标签修复了该问题。
-      # 这里从官方已验证的 commit 拉取 tailscale Makefile 覆盖，保持 feed 其余部分不变。
-      - name: 修复 tailscale 版本（1.104.1 -> 官方 1.106.4）
+      # 官方 1.106.4 加上了该标签，但其 go.mod 要求 Go >= 1.27.4，而本 feed 默认 Go 只有 1.26.11。
+      # 因此：从官方 commit 拉取 1.106.4 Makefile，并把 Go 依赖指回上一步升级好的 golang1.27 (1.27.5)。
+      - name: 修复 tailscale 版本（1.104.1 -> 1.106.4 + Go 1.27.5）
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           TSMK="feeds/packages/net/tailscale/Makefile"
-          if [ ! -f "$TSMK" ]; then
-            echo "::warning::找不到 $TSMK，跳过 tailscale 修复"
+          GOMK="feeds/packages/lang/golang/golang1.27/Makefile"
+          if [ ! -f "$TSMK" ] || [ ! -f "$GOMK" ]; then
+            echo "::warning::找不到 tailscale 或 golang1.27 Makefile，跳过修复"
             exit 0
           fi
           OFFICIAL_RAW="https://raw.githubusercontent.com/immortalwrt/packages/bff6d6593f/net/tailscale/Makefile"
@@ -395,7 +396,10 @@ jobs:
           grep -q 'ts_omit_flashappliance' "${TSMK}.new" \
             || { echo "::error::官方 Makefile 缺少 ts_omit_flashappliance 标签"; rm -f "${TSMK}.new"; exit 1; }
           mv "${TSMK}.new" "$TSMK"
-          echo "[OK] tailscale 已升级到官方已验证的 1.106.4"
+          # 1.106.4 的 go.mod 要求 Go >= 1.27.4，必须使用上一步升级的 golang1.27.5，
+          # 而不是 feed 默认的 golang (1.26.11)
+          sed -i -E 's|^PKG_BUILD_DEPENDS:=.*|PKG_BUILD_DEPENDS:=golang1.27/host|' "$TSMK"
+          echo "[OK] tailscale 已升级到 1.106.4，Go 依赖锁定为 golang1.27"
           grep -E '^PKG_VERSION:=|^PKG_HASH:=|^PKG_BUILD_DEPENDS:=|^GO_PKG_TAGS:=' "$TSMK" | head -4
 
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
