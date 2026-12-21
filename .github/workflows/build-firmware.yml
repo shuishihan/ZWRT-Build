@@ -373,6 +373,31 @@ jobs:
           echo "[i] 最终版本定义:"
           grep -E '^GO_VERSION_(MAJOR_MINOR|PATCH):=|^PKG_HASH:=' "$GOMK" | head -4
 
+      # 修复 tailscale：feed 锁死的 1.104.1 依赖 golang1.27 且缺少 ts_omit_flashappliance 编译标签，
+      # 会去拉 web-client-prebuilt / coder-websocket-internal-bpool 等不存在的 Go 依赖导致编译失败。
+      # 官方从 1.104.6 起改用默认 Go 并加上 ts_omit_flashappliance 标签修复了该问题。
+      # 这里从官方已验证的 commit 拉取 tailscale Makefile 覆盖，保持 feed 其余部分不变。
+      - name: 修复 tailscale 版本（1.104.1 -> 官方 1.106.4）
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/repo"
+          TSMK="feeds/packages/net/tailscale/Makefile"
+          if [ ! -f "$TSMK" ]; then
+            echo "::warning::找不到 $TSMK，跳过 tailscale 修复"
+            exit 0
+          fi
+          OFFICIAL_RAW="https://raw.githubusercontent.com/immortalwrt/packages/bff6d6593f/net/tailscale/Makefile"
+          echo "[i] 当前 tailscale 版本: $(grep -E '^PKG_VERSION:=' "$TSMK" | head -1)"
+          curl -fsSL --retry 3 "$OFFICIAL_RAW" -o "${TSMK}.new" \
+            || { echo "::error::下载官方 tailscale Makefile 失败"; rm -f "${TSMK}.new"; exit 1; }
+          grep -q '^PKG_VERSION:=1.106.4' "${TSMK}.new" \
+            || { echo "::error::官方 Makefile 版本不符预期(期望 1.106.4)"; rm -f "${TSMK}.new"; exit 1; }
+          grep -q 'ts_omit_flashappliance' "${TSMK}.new" \
+            || { echo "::error::官方 Makefile 缺少 ts_omit_flashappliance 标签"; rm -f "${TSMK}.new"; exit 1; }
+          mv "${TSMK}.new" "$TSMK"
+          echo "[OK] tailscale 已升级到官方已验证的 1.106.4"
+          grep -E '^PKG_VERSION:=|^PKG_HASH:=|^PKG_BUILD_DEPENDS:=|^GO_PKG_TAGS:=' "$TSMK" | head -4
+
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
       # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
