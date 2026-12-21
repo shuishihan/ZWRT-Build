@@ -334,6 +334,45 @@ jobs:
           done
           echo "[OK] feeds 均已安装"
 
+      # 升级 Go 工具链：把 packages feed 锁定的 golang1.27 补丁版本升到最新稳定版。
+      # 上游 feed 锁定在固定 commit，其 golang 版本可能落后于官方 Go 发布。
+      # 这里在 feeds 更新后、下载源码前，比对并修改 golang1.27/Makefile 的版本号与校验和。
+      # 只有当 Makefile 里的 GO_VERSION_PATCH 低于目标版本时才改，避免上游已升级时重复覆盖。
+      - name: 升级 Go 工具链
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/repo"
+          GOMK="feeds/packages/lang/golang/golang1.27/Makefile"
+          TARGET_PATCH="5"
+          TARGET_HASH="72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
+
+          if [ ! -f "$GOMK" ]; then
+            echo "::warning::找不到 $GOMK，跳过 Go 工具链升级"
+            exit 0
+          fi
+
+          cur_patch=$(grep -E '^GO_VERSION_PATCH:=' "$GOMK" | head -1 | awk -F':=' '{print $2}' | tr -d ' ')
+          echo "[i] 当前 golang1.27 补丁版本: ${cur_patch:-未知}，目标: $TARGET_PATCH"
+
+          # 版本号比较：仅当当前补丁版本小于目标时才升级
+          need_update=0
+          if [ -z "$cur_patch" ]; then
+            need_update=1
+          elif [ "$cur_patch" -lt "$TARGET_PATCH" ] 2>/dev/null; then
+            need_update=1
+          fi
+
+          if [ "$need_update" -eq 1 ]; then
+            sed -i -E "s/^GO_VERSION_PATCH:=.*/GO_VERSION_PATCH:=${TARGET_PATCH}/" "$GOMK"
+            sed -i -E "s/^PKG_HASH:=.*/PKG_HASH:=${TARGET_HASH}/" "$GOMK"
+            echo "[OK] 已升级 golang1.27 -> 1.27.${TARGET_PATCH}"
+          else
+            echo "[i] 当前版本已 >= 1.27.${TARGET_PATCH}，无需升级"
+          fi
+
+          echo "[i] 最终版本定义:"
+          grep -E '^GO_VERSION_(MAJOR_MINOR|PATCH):=|^PKG_HASH:=' "$GOMK" | head -4
+
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
       # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
