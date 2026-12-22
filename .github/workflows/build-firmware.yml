@@ -402,6 +402,18 @@ jobs:
           echo "[OK] tailscale 已升级到 1.106.4，Go 依赖锁定为 golang1.27"
           grep -E '^PKG_VERSION:=|^PKG_HASH:=|^PKG_BUILD_DEPENDS:=|^GO_PKG_TAGS:=' "$TSMK" | head -4
 
+          # 关键：共享 dl 缓存来自此前「未启用 tailscale」的成功构建，其中的 go-mod-cache
+          # 只含部分模块文件（缺 internal/ 子目录、go-isatty 的 linux 文件等），
+          # Go 检测到模块目录已存在便不会重新下载，导致
+          # "no required module provides package .../internal/..." 编译失败。
+          # 清掉后让 Go 从代理重新完整拉取 tailscale 1.106.4 的全部依赖。
+          if [ -d "$BUILD_DIR/repo/dl/go-mod-cache" ]; then
+            echo "[i] 清理旧的不完整 Go 模块缓存: $BUILD_DIR/repo/dl/go-mod-cache"
+            rm -rf "$BUILD_DIR/repo/dl/go-mod-cache"
+          fi
+          echo "GOPROXY=https://proxy.golang.org,direct" >> "$GITHUB_ENV"
+          echo "[OK] 已设置 GOPROXY，后续编译将重新完整下载 Go 模块"
+
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
       # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
