@@ -334,6 +334,86 @@ jobs:
           done
           echo "[OK] feeds 均已安装"
 
+      # 升级 Go 工具链：把 packages feed 锁定的 golang1.27 补丁版本升到最新稳定版。
+      # 上游 feed 锁定在固定 commit，其 golang 版本可能落后于官方 Go 发布。
+      # 这里在 feeds 更新后、下载源码前，比对并修改 golang1.27/Makefile 的版本号与校验和。
+      # 只有当 Makefile 里的 GO_VERSION_PATCH 低于目标版本时才改，避免上游已升级时重复覆盖。
+      - name: 升级 Go 工具链
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/repo"
+          GOMK="feeds/packages/lang/golang/golang1.27/Makefile"
+          TARGET_PATCH="5"
+          TARGET_HASH="72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
+
+          if [ ! -f "$GOMK" ]; then
+            echo "::warning::找不到 $GOMK，跳过 Go 工具链升级"
+            exit 0
+          fi
+
+          cur_patch=$(grep -E '^GO_VERSION_PATCH:=' "$GOMK" | head -1 | awk -F':=' '{print $2}' | tr -d ' ')
+          echo "[i] 当前 golang1.27 补丁版本: ${cur_patch:-未知}，目标: $TARGET_PATCH"
+
+          # 版本号比较：仅当当前补丁版本小于目标时才升级
+          need_update=0
+          if [ -z "$cur_patch" ]; then
+            need_update=1
+          elif [ "$cur_patch" -lt "$TARGET_PATCH" ] 2>/dev/null; then
+            need_update=1
+          fi
+
+          if [ "$need_update" -eq 1 ]; then
+            sed -i -E "s/^GO_VERSION_PATCH:=.*/GO_VERSION_PATCH:=${TARGET_PATCH}/" "$GOMK"
+            sed -i -E "s/^PKG_HASH:=.*/PKG_HASH:=${TARGET_HASH}/" "$GOMK"
+            echo "[OK] 已升级 golang1.27 -> 1.27.${TARGET_PATCH}"
+          else
+            echo "[i] 当前版本已 >= 1.27.${TARGET_PATCH}，无需升级"
+          fi
+
+          echo "[i] 最终版本定义:"
+          grep -E '^GO_VERSION_(MAJOR_MINOR|PATCH):=|^PKG_HASH:=' "$GOMK" | head -4
+
+      # 修复 tailscale：feed 锁死的 1.104.1 缺少 ts_omit_flashappliance 编译标签，
+      # 会去拉 web-client-prebuilt / coder-websocket-internal-bpool 等不存在的 Go 依赖导致编译失败。
+      # 官方 1.106.4 加上了该标签，但其 go.mod 要求 Go >= 1.27.4，而本 feed 默认 Go 只有 1.26.11。
+      # 因此：从官方 commit 拉取 1.106.4 Makefile，并把 Go 依赖指回上一步升级好的 golang1.27 (1.27.5)。
+      - name: 修复 tailscale 版本（1.104.1 -> 1.106.4 + Go 1.27.5）
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/repo"
+          TSMK="feeds/packages/net/tailscale/Makefile"
+          GOMK="feeds/packages/lang/golang/golang1.27/Makefile"
+          if [ ! -f "$TSMK" ] || [ ! -f "$GOMK" ]; then
+            echo "::warning::找不到 tailscale 或 golang1.27 Makefile，跳过修复"
+            exit 0
+          fi
+          OFFICIAL_RAW="https://raw.githubusercontent.com/immortalwrt/packages/bff6d6593f/net/tailscale/Makefile"
+          echo "[i] 当前 tailscale 版本: $(grep -E '^PKG_VERSION:=' "$TSMK" | head -1)"
+          curl -fsSL --retry 3 "$OFFICIAL_RAW" -o "${TSMK}.new" \
+            || { echo "::error::下载官方 tailscale Makefile 失败"; rm -f "${TSMK}.new"; exit 1; }
+          grep -q '^PKG_VERSION:=1.106.4' "${TSMK}.new" \
+            || { echo "::error::官方 Makefile 版本不符预期(期望 1.106.4)"; rm -f "${TSMK}.new"; exit 1; }
+          grep -q 'ts_omit_flashappliance' "${TSMK}.new" \
+            || { echo "::error::官方 Makefile 缺少 ts_omit_flashappliance 标签"; rm -f "${TSMK}.new"; exit 1; }
+          mv "${TSMK}.new" "$TSMK"
+          # 1.106.4 的 go.mod 要求 Go >= 1.27.4，必须使用上一步升级的 golang1.27.5，
+          # 而不是 feed 默认的 golang (1.26.11)
+          sed -i -E 's|^PKG_BUILD_DEPENDS:=.*|PKG_BUILD_DEPENDS:=golang1.27/host|' "$TSMK"
+          echo "[OK] tailscale 已升级到 1.106.4，Go 依赖锁定为 golang1.27"
+          grep -E '^PKG_VERSION:=|^PKG_HASH:=|^PKG_BUILD_DEPENDS:=|^GO_PKG_TAGS:=' "$TSMK" | head -4
+
+          # 关键：共享 dl 缓存来自此前「未启用 tailscale」的成功构建，其中的 go-mod-cache
+          # 只含部分模块文件（缺 internal/ 子目录、go-isatty 的 linux 文件等），
+          # Go 检测到模块目录已存在便不会重新下载，导致
+          # "no required module provides package .../internal/..." 编译失败。
+          # 清掉后让 Go 从代理重新完整拉取 tailscale 1.106.4 的全部依赖。
+          if [ -d "$BUILD_DIR/repo/dl/go-mod-cache" ]; then
+            echo "[i] 清理旧的不完整 Go 模块缓存: $BUILD_DIR/repo/dl/go-mod-cache"
+            rm -rf "$BUILD_DIR/repo/dl/go-mod-cache"
+          fi
+          echo "GOPROXY=https://proxy.golang.org,direct" >> "$GITHUB_ENV"
+          echo "[OK] 已设置 GOPROXY，后续编译将重新完整下载 Go 模块"
+
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
       # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
@@ -734,8 +814,6 @@ jobs:
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # cleanup 没有 checkout，必须显式指定仓库，否则 gh release/cache 命令无法确定目标仓库
-      GH_REPO: ${{ github.repository }}
       KEEP_ART: '3'
       KEEP_REL: '3'
       # 共享 dl + ccache 缓存只留最近 1 份（单份约 3~5G，远低于 10G 仓库缓存上限）
@@ -757,25 +835,12 @@ jobs:
 
           ART=/tmp/art.tsv; REL=/tmp/rel.json; CAC=/tmp/cac.json
           # --paginate 才不会只拿到第一页 100 条
-          if ! gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
-            -q '.artifacts[] | [.id, .name, .created_at] | @tsv' > "$ART"; then
-            echo "::warning::获取 artifact 列表失败，跳过 artifact 清理"
-            : > "$ART"
-          fi
-          if ! gh release list --repo "$repo" --limit 1000 --json tagName,createdAt > "$REL"; then
-            echo "::warning::获取 Release 列表失败，跳过 Release 清理"
-            echo '[]' > "$REL"
-          fi
-          if ! gh cache list --repo "$repo" --limit 1000 --json id,key,createdAt > "$CAC"; then
-            echo "::warning::获取 Actions cache 列表失败，跳过 cache 清理"
-            echo '[]' > "$CAC"
-          fi
+          gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
+            -q '.artifacts[] | [.id, .name, .created_at] | @tsv' > "$ART"
+          gh release list --limit 1000 --json tagName,createdAt > "$REL" 2>/dev/null || echo '[]' > "$REL"
+          gh cache list --limit 1000 --json id,key,createdAt > "$CAC" 2>/dev/null || echo '[]' > "$CAC"
 
-          # Release 按 tag 反推所有出现过的机型，确保未在本次矩阵里的旧机型 Release 也能被清到最近 KEEP_REL 个
-          rel_devs=$(jq -r '.[].tagName | select(test("-[0-9]{6}-[0-9]{4}$")) | sub("-[0-9]{6}-[0-9]{4}$"; "")' "$REL" | sort -u)
-          all_devs=$(printf '%s\n%s\n' "$devs" "$rel_devs" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
-
-          for dev in $all_devs; do
+          for dev in $devs; do
             echo "--- $dev ---"
 
             # 1) artifact：名字形如 ZWRT-<device>-<run_number>
@@ -786,8 +851,7 @@ jobs:
               while read -r id; do
                 [ -n "$id" ] || continue
                 echo "  删 artifact id=$id"
-                gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null || \
-                  echo "::warning::删除 artifact id=$id 失败"
+                gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null 2>&1 || true
               done
 
             # 2) Release：tag 形如 <device>-<yymmdd-HHMM>，连 tag 一起删
@@ -796,8 +860,7 @@ jobs:
             while read -r tag; do
               [ -n "$tag" ] || continue
               echo "  删 release $tag"
-              gh release delete "$tag" --repo "$repo" --yes --cleanup-tag || \
-                echo "::warning::删除 release $tag 失败"
+              gh release delete "$tag" --yes --cleanup-tag >/dev/null 2>&1 || true
             done
 
           done
@@ -808,8 +871,7 @@ jobs:
           while read -r cid; do
             [ -n "$cid" ] || continue
             echo "  删共享 cache id=$cid"
-            gh cache delete "$cid" --repo "$repo" || \
-              echo "::warning::删除共享 cache id=$cid 失败"
+            gh cache delete "$cid" >/dev/null 2>&1 || true
           done
 
           # 4) 清理旧版按机型拆分的 dl-<device>-<run_id> / ccache-<device>-<run_id> 缓存（新流程已不再生成）
@@ -817,8 +879,7 @@ jobs:
           while read -r cid; do
             [ -n "$cid" ] || continue
             echo "  删旧版 cache id=$cid"
-            gh cache delete "$cid" --repo "$repo" || \
-              echo "::warning::删除旧版 cache id=$cid 失败"
+            gh cache delete "$cid" >/dev/null 2>&1 || true
           done
 
           echo "[OK] 清理完成"
