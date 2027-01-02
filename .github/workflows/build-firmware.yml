@@ -346,6 +346,31 @@ jobs:
           done
           echo "[OK] feeds 均已安装"
 
+      # 修复 open-app-filter（luci-app-appfilter / kmod-oaf）在 Linux 7.x 内核下的编译失败：
+      #   1) 多个源文件缺 <linux/string.h>，报 implicit declaration of 'strncpy' 等
+      #   2) 内核 6.8+ 已彻底移除 strncpy 实现，补丁内置等价的 oaf_strncpy
+      #      （strnlen + memcpy + memset 填零，语义与 strncpy 完全一致）替换全部 28 处调用
+      #   3) af_client.c 缺 <linux/netfilter_ipv4.h>，NF_IP_PRI_FIRST 等优先级常量未声明
+      # 补丁由 OpenWrt 构建流程在解压包源码后自动应用（patches/ 目录）。
+      # 补丁与 shuishihan/ZWRT-CI 仓库 Scripts/patches/ 下的同一文件保持同步，已实机验证。
+      - name: 修复 open-app-filter 编译（Linux 7.x）
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/repo"
+          OAF_DIR="feeds/packages/net/open-app-filter"
+          PATCH_SRC="$GITHUB_WORKSPACE/cfg/patches/open-app-filter-001-linux-string.patch"
+          if [ ! -d "$OAF_DIR" ]; then
+            echo "::warning::找不到 $OAF_DIR（packages feed 未包含 open-app-filter），跳过补丁"
+            exit 0
+          fi
+          if [ ! -f "$PATCH_SRC" ]; then
+            echo "::error::配置仓库里没有补丁文件 $PATCH_SRC"; exit 1
+          fi
+          mkdir -p "$OAF_DIR/patches"
+          cp -f "$PATCH_SRC" "$OAF_DIR/patches/001-linux-string.patch"
+          echo "[OK] open-app-filter Linux 7.x 补丁已安装: $OAF_DIR/patches/001-linux-string.patch"
+          grep -c '^diff' "$OAF_DIR/patches/001-linux-string.patch" | xargs -I{} echo "[i] 补丁覆盖 {} 个源文件"
+
       # 升级 Go 工具链：把 packages feed 锁定的 golang1.27 补丁版本升到最新稳定版。
       # 上游 feed 锁定在固定 commit，其 golang 版本可能落后于官方 Go 发布。
       # 这里在 feeds 更新后、下载源码前，比对并修改 golang1.27/Makefile 的版本号与校验和。
